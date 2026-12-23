@@ -55,16 +55,78 @@
     return { cls: "", label: `Seen ${ago(lastLogin)}` };
   }
 
-  // ---------- avatars ----------
+  // ---------- WTBlox avatars ----------
+  // Drawn from each player's WTBlox character: body colours + shirt/pants templates, T-shirt, face, hats and gear.
   const PLACEHOLDER = "data:image/svg+xml," + encodeURIComponent(
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" fill="#dfe5ee"/><circle cx="50" cy="38" r="18" fill="#b9c3d2"/><rect x="24" y="60" width="52" height="34" rx="12" fill="#b9c3d2"/></svg>`);
-  function avImg(p, kind = "head", cls = "", alt = "") {
-    const src = (kind === "full" ? p?.avatar?.full || p?.avatar?.head : p?.avatar?.head || p?.avatar?.full) || PLACEHOLDER;
-    return `<img class="av ${kind} ${cls}" src="${esc(src)}" alt="${esc(alt || p?.name || "Avatar")}" loading="lazy" onerror="this.onerror=null;this.src='${PLACEHOLDER}'">`;
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" rx="14" fill="#dfe8f5"/><text x="50" y="62" font-size="40" text-anchor="middle">🎮</text></svg>`);
+  const COLORS = {
+    "Black": "#1b2a35", "Really black": "#111111", "White": "#f2f3f3", "Institutional white": "#f8f8f8",
+    "Br. yellowish green": "#a4bd47", "Bright blue": "#0d69ac", "Bright green": "#4b974b", "Bright orange": "#da8541",
+    "Bright red": "#c4281c", "Bright yellow": "#f5cd30", "Brown": "#7c5c46", "Buttermilk": "#fef3bb",
+    "Cool yellow": "#fdea8d", "Dark stone grey": "#635f62", "Deep blue": "#2154b9", "Deep orange": "#ffaf00",
+    "Earth green": "#27462d", "Lavender": "#b1a7ff", "Medium blue": "#6e99ca", "Medium stone grey": "#a3a2a5",
+    "Pastel Blue": "#80bbdb", "Pastel brown": "#ffcc99", "Sea green": "#789082", "Light stone grey": "#e5e4df",
+    "Nougat": "#cc8e69", "Reddish brown": "#694028", "Light orange": "#eac5a6", "Pastel green": "#ccffcc",
+    "Hot pink": "#ff66cc", "Pink": "#ff94c2", "Teal": "#12eed4", "Cyan": "#04afec", "Lime green": "#00ff00",
+    "Dark green": "#287f47", "Bright violet": "#6b329c", "Navy blue": "#002060", "Light blue": "#b4d2e4", "Tan": "#d7c59a",
+  };
+  const DEFAULT_LOOK = { colors: { head: "Bright yellow", torso: "Bright blue", leftArm: "Bright yellow", rightArm: "Bright yellow", leftLeg: "Br. yellowish green", rightLeg: "Br. yellowish green" }, hats: [] };
+  const col = (n, fb) => COLORS[n] || fb;
+  function shade(hex, amt) {
+    const n = parseInt(hex.slice(1), 16), f = (x) => Math.max(0, Math.min(255, Math.round(x + amt)));
+    return `#${[(n >> 16) & 255, (n >> 8) & 255, n & 255].map((x) => f(x).toString(16).padStart(2, "0")).join("")}`;
+  }
+  let svgSeq = 0;
+  // Classic 585x559 clothing template, scaled so each 64px column = 20 units.
+  const K = 20 / 64, TW = 585 * K, TH = 559 * K;
+  const PARTS = {
+    torso: { x: 30, y: 34, w: 40, h: 40, tx: 231, ty: 74 },
+    rarm: { x: 9, y: 34, w: 20, h: 40, tx: 217, ty: 355 },   // character's right arm (viewer's left)
+    larm: { x: 71, y: 34, w: 20, h: 40, tx: 308, ty: 355 },
+    rleg: { x: 30, y: 74, w: 20, h: 40, tx: 217, ty: 355 },
+    lleg: { x: 50, y: 74, w: 20, h: 40, tx: 308, ty: 355 },
+  };
+  function avatarSVG(look, kind = "full") {
+    const L = look && look.colors ? look : DEFAULT_LOOK;
+    const c = L.colors, id = `a${++svgSeq}`;
+    const fill = { torso: col(c.torso, "#0d69ac"), rarm: col(c.rightArm, "#f5cd30"), larm: col(c.leftArm, "#f5cd30"), rleg: col(c.rightLeg, "#a4bd47"), lleg: col(c.leftLeg, "#a4bd47") };
+    const head = col(c.head, "#f5cd30");
+    const clips = Object.entries(PARTS).map(([k, p]) => `<clipPath id="${id}${k}"><rect x="${p.x}" y="${p.y}" width="${p.w}" height="${p.h}" rx="1.5"/></clipPath>`).join("");
+    const tmpl = (href, keys) => href ? keys.map((k) => { const p = PARTS[k];
+      return `<g clip-path="url(#${id}${k})"><image href="${esc(href)}" x="${p.x - p.tx * K}" y="${p.y - p.ty * K}" width="${TW}" height="${TH}" preserveAspectRatio="none"/></g>`; }).join("") : "";
+    const parts = Object.entries(PARTS).map(([k, p]) =>
+      `<rect x="${p.x}" y="${p.y}" width="${p.w}" height="${p.h}" rx="1.5" fill="${fill[k]}"/>`).join("");
+    const outlines = Object.entries(PARTS).map(([k, p]) =>
+      `<rect x="${p.x}" y="${p.y}" width="${p.w}" height="${p.h}" rx="1.5" fill="url(#${id}sh)" stroke="${shade(fill[k], -50)}" stroke-opacity=".55" stroke-width=".8"/>`).join("");
+    const face = L.face
+      ? `<image href="${esc(L.face)}" x="37" y="8" width="26" height="24" preserveAspectRatio="xMidYMid meet"/>`
+      : `<ellipse cx="44.5" cy="17" rx="1.9" ry="2.6" fill="#1d1d1d"/><ellipse cx="55.5" cy="17" rx="1.9" ry="2.6" fill="#1d1d1d"/>
+         <path d="M43 23.5 Q50 29 57 23.5" stroke="#1d1d1d" stroke-width="1.6" fill="none" stroke-linecap="round"/>`;
+    const view = kind === "head" ? "21 -12 58 58" : "-10 -18 120 138";
+    return `<svg class="wa ${kind}" viewBox="${view}" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Avatar">
+      <defs>${clips}<linearGradient id="${id}sh" x1="0" x2="1"><stop offset="0" stop-color="#fff" stop-opacity=".14"/><stop offset=".55" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity=".16"/></linearGradient></defs>
+      ${kind === "full" ? `<ellipse cx="50" cy="116" rx="34" ry="4" fill="#000" opacity=".14"/>` : ""}
+      ${parts}${tmpl(L.pants, ["torso", "rleg", "lleg"])}${tmpl(L.shirt, ["torso", "rarm", "larm"])}
+      ${L.tshirt ? `<image href="${esc(L.tshirt)}" x="31" y="35" width="38" height="38" preserveAspectRatio="xMidYMid meet"/>` : ""}
+      ${outlines}
+      <rect x="42" y="30" width="16" height="5" fill="${shade(head, -25)}"/>
+      <rect x="37" y="8" width="26" height="24" rx="7" fill="${head}" stroke="${shade(head, -50)}" stroke-opacity=".55" stroke-width=".8"/>
+      <rect x="37" y="8" width="26" height="24" rx="7" fill="url(#${id}sh)"/>
+      ${face}
+      ${(L.hats || []).map((h) => `<image href="${esc(h)}" x="25" y="-16" width="50" height="50" preserveAspectRatio="xMidYMid meet"/>`).join("")}
+      ${kind === "full" && L.gear ? `<image href="${esc(L.gear)}" x="-8" y="58" width="32" height="32" preserveAspectRatio="xMidYMid meet"/>` : ""}
+    </svg>`;
+  }
+  const LOOKS = new Map();
+  function avImg(p, kind = "head", cls = "") {
+    const look = p?.look || LOOKS.get(Number(p?.id ?? p?.userId));
+    return `<span class="av ${kind} ${cls}" title="${esc(p?.name || p?.username || "")}">${avatarSVG(look, kind)}</span>`;
   }
 
   let peoplePromise;
-  const getPeople = () => (peoplePromise ||= api("people").then((r) => r.people.filter((p) => p.id > 0)));
+  const getPeople = () => (peoplePromise ||= api("people").then((r) => {
+    const l = r.people.filter((p) => p.id > 0); l.forEach((p) => LOOKS.set(p.id, p.look)); return l;
+  }));
   async function peopleIndex() {
     const list = await getPeople();
     return { list, byId: new Map(list.map((p) => [p.id, p])), byName: new Map(list.map((p) => [p.name.toLowerCase(), p])) };
@@ -123,7 +185,7 @@
     const gms = games.games.filter((g) => g.name.toLowerCase().includes(q)).slice(0, 4);
     selIdx = -1;
     results.innerHTML = (ppl.length ? `<div class="sr-h">People</div>` + ppl.map((p) => `<a href="#/user/${p.id}">${avImg(p)}<span>${esc(p.name)}</span></a>`).join("") : "")
-      + (gms.length ? `<div class="sr-h">Games</div>` + gms.map((g) => `<a href="#/game/${g.id}"><img class="av head" src="${esc(g.icon || PLACEHOLDER)}" alt=""><span>${esc(g.name)}</span></a>`).join("") : "")
+      + (gms.length ? `<div class="sr-h">Games</div>` + gms.map((g) => `<a href="#/game/${g.id}"><img class="sr-icon" src="${esc(g.icon || PLACEHOLDER)}" alt=""><span>${esc(g.name)}</span></a>`).join("") : "")
       + `<a class="sr-all" href="#/people?q=${encodeURIComponent(search.value.trim())}">See all results for "${esc(search.value.trim())}"</a>`;
     results.hidden = false;
   });
@@ -237,8 +299,8 @@
       ${online.length ? `<div class="online-strip" aria-label="Online now"><span class="os-label"><span class="dot on"></span>Online now</span>
         ${online.map((p) => `<a href="#/user/${p.id}" title="${esc(p.name)} · ${esc(presence(p.lastLogin).label)}">${avImg(p)}<span>${esc(p.name)}</span></a>`).join("")}</div>` : ""}
       <div class="home">
-        <section id="spot" aria-label="Spotlight player"></section>
-        <section aria-label="Feed">
+        <section aria-label="Spotlight player"><div class="spot-card" id="spot"></div></section>
+        <section aria-label="Feed" class="feed-panel">
           <div class="feed-head"><h1 class="title">Feed</h1>
             <div class="tabs" role="tablist">
               <button role="tab" class="on" data-f="all">All</button>
@@ -251,6 +313,7 @@
           <ul class="feed" id="feedList"></ul>
         </section>
         <section aria-label="News and games">
+          <div class="side-box">
           <h3 class="label">News</h3>
           ${newsR.news.length ? newsR.news.map((n) => `
             <a class="news-item" href="#/news">
@@ -258,11 +321,14 @@
               <div><h4>${esc(n.title)}</h4><p class="muted small">${esc(n.date)} · ${esc(n.author)}</p>
               <p class="small clamp2">${esc(n.summary || n.body[0] || "")}</p></div>
             </a>`).join("") : `<p class="muted">No news yet.</p>`}
-          <h3 class="label" style="margin-top:24px">Popular games</h3>
+          </div>
+          <div class="side-box">
+          <h3 class="label">Popular games</h3>
           <div class="mini-games">${gamesR.games.slice(0, 5).map((g) => `
             <a href="#/game/${g.id}" class="mini-game"><img src="${esc(g.icon || PLACEHOLDER)}" alt="" loading="lazy">
               <div><div class="nm">${esc(g.name)}</div><div class="small muted">${short(g.visits)} visits</div></div></a>`).join("")}</div>
           <a class="small" href="#/games">See all games →</a>
+          </div>
         </section>
       </div>`;
     renderSpot();
@@ -393,7 +459,7 @@
   async function pageGame(id) {
     setActive("games");
     app.innerHTML = skel(6);
-    const { game: g, creatorAvatar } = await api("game", { id });
+    const { game: g } = await api("game", { id });
     const total = g.likes + g.dislikes, pct = total ? Math.round((g.likes / total) * 100) : 100;
     const shots = g.screenshots.length ? g.screenshots : g.icon ? [g.icon] : [];
     app.innerHTML = `
@@ -405,7 +471,7 @@
         </div>
         <div class="g-info card">
           <h1 class="ph-name" style="margin-top:0">${esc(g.name)}</h1>
-          <a class="creator" href="#/user/${g.creatorId}">${avImg({ avatar: creatorAvatar, name: g.creator })}<span>by <b>${esc(g.creator)}</b></span></a>
+          <a class="creator" href="#/user/${g.creatorId}">${avImg({ id: g.creatorId, name: g.creator })}<span>by <b>${esc(g.creator)}</b></span></a>
           <button class="btn play" data-soon="Playing from the website">▶ Play</button>
           <div class="vote"><span>👍 ${fmtNum(g.likes)}</span><div class="bar"><i style="width:${pct}%"></i></div><span>👎 ${fmtNum(g.dislikes)}</span></div>
           <div class="stats-grid">
@@ -539,6 +605,7 @@
     const qs = new URLSearchParams(query || "");
     window.scrollTo(0, 0);
     try {
+      await getPeople().catch(() => {});
       switch (parts[0]) {
         case undefined: await pageHome(); break;
         case "people": await pagePeople(qs.get("q") || ""); break;

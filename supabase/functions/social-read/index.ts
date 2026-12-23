@@ -14,7 +14,6 @@ const CORS = {
   "Access-Control-Allow-Methods": "GET, OPTIONS",
   "Access-Control-Allow-Headers": "authorization, apikey, content-type, x-client-info",
 };
-
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), {
     status,
@@ -25,72 +24,87 @@ const str = (v: unknown, max = 2000) => (typeof v === "string" ? v.slice(0, max)
 const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
 const arr = (v: unknown) => (Array.isArray(v) ? v : []);
 const ids = (v: unknown) => arr(v).map(Number).filter((n) => Number.isFinite(n) && n > 0);
+const digits = (v: unknown) => { const m = String(v ?? "").match(/(\d{3,})(?!.*\d{3,})/); return m ? m[1] : ""; };
 
-// ---------- cached lookups against public Roblox web APIs ----------
 type Cached<T> = { v: T; t: number };
 const TTL = 10 * 60 * 1000;
-function cacheGet<T>(m: Map<string, Cached<T>>, k: string) {
-  const c = m.get(k); return c && Date.now() - c.t < TTL ? c : undefined;
-}
+const cacheGet = <T>(m: Map<string, Cached<T>>, k: string) => { const c = m.get(k); return c && Date.now() - c.t < TTL ? c : undefined; };
 
+// ---------- usernames (public Roblox users API) ----------
 const nameCache = new Map<string, Cached<{ name: string; displayName: string }>>();
 async function names(list: number[]) {
   const want = [...new Set(list.filter((i) => i > 0 && !cacheGet(nameCache, String(i))))];
-  for (let i = 0; i < want.length; i += 100) {
-    try {
-      const r = await fetch("https://users.roblox.com/v1/users", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ userIds: want.slice(i, i + 100), excludeBannedUsers: false }),
-      });
-      if (r.ok) for (const u of (await r.json()).data ?? []) nameCache.set(String(u.id), { v: { name: u.name, displayName: u.displayName }, t: Date.now() });
-    } catch (_) { /* ignore */ }
-  }
+  await Promise.all(Array.from({ length: Math.ceil(want.length / 100) }, (_, k) =>
+    fetch("https://users.roblox.com/v1/users", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ userIds: want.slice(k * 100, k * 100 + 100), excludeBannedUsers: false }),
+    }).then((r) => (r.ok ? r.json() : { data: [] }))
+      .then((j) => { for (const u of j.data ?? []) nameCache.set(String(u.id), { v: { name: u.name, displayName: u.displayName }, t: Date.now() }); })
+      .catch(() => {})));
   const out: Record<number, { name: string; displayName: string }> = {};
   for (const id of list) out[id] = cacheGet(nameCache, String(id))?.v ?? { name: `Player${id}`, displayName: `Player${id}` };
   return out;
 }
 
-const avCache = new Map<string, Cached<string | null>>();
-async function userThumbs(kind: "avatar" | "avatar-headshot", list: number[], size: string) {
-  const key = (id: number) => `${kind}:${id}`;
-  const want = [...new Set(list.filter((i) => i > 0 && !cacheGet(avCache, key(i))))];
-  const jobs = [];
-  for (let i = 0; i < want.length; i += 100) {
-    const chunk = want.slice(i, i + 100);
-    jobs.push(fetch(`https://thumbnails.roblox.com/v1/users/${kind}?userIds=${chunk.join(",")}&size=${size}&format=Png&isCircular=false`)
+// ---------- asset images (public Roblox thumbnails API) ----------
+const assetCache = new Map<string, Cached<string | null>>();
+async function thumbs(refs: unknown[], size = "420x420") {
+  const want = [...new Set(refs.map(digits).filter((x) => x && !cacheGet(assetCache, `${size}:${x}`)))];
+  await Promise.all(Array.from({ length: Math.ceil(want.length / 50) }, (_, k) =>
+    fetch(`https://thumbnails.roblox.com/v1/assets?assetIds=${want.slice(k * 50, k * 50 + 50).join(",")}&size=${size}&format=Png`)
       .then((r) => (r.ok ? r.json() : { data: [] }))
-      .then((j) => { for (const t of j.data ?? []) if (t.state === "Completed" || t.state === "Blocked") avCache.set(key(t.targetId), { v: t.state === "Completed" ? t.imageUrl : null, t: Date.now() }); })
-      .catch(() => {}));
-  }
-  await Promise.all(jobs);
-  const out: Record<number, string | null> = {};
-  for (const id of list) out[id] = cacheGet(avCache, key(id))?.v ?? null;
-  return out;
-}
-async function avatars(list: number[]) {
-  const [full, head] = await Promise.all([
-    userThumbs("avatar", list, "420x420"),
-    userThumbs("avatar-headshot", list, "150x150"),
-  ]);
-  const out: Record<number, { full: string | null; head: string | null }> = {};
-  for (const id of list) out[id] = { full: full[id], head: head[id] };
+      .then((j) => { for (const t of j.data ?? []) if (t.state === "Completed" || t.state === "Blocked") assetCache.set(`${size}:${t.targetId}`, { v: t.state === "Completed" ? t.imageUrl : null, t: Date.now() }); })
+      .catch(() => {})));
+  const out: Record<string, string | null> = {};
+  for (const a of refs) out[String(a)] = cacheGet(assetCache, `${size}:${digits(a)}`)?.v ?? null;
   return out;
 }
 
-const assetCache = new Map<string, Cached<string | null>>();
-async function thumbs(refs: unknown[], size = "420x420") {
-  const clean = (a: unknown) => String(a ?? "").replace(/\D/g, "");
-  const want = [...new Set(refs.map(clean).filter((x) => x && !cacheGet(assetCache, `${size}:${x}`)))];
-  const jobs = [];
-  for (let i = 0; i < want.length; i += 50) {
-    jobs.push(fetch(`https://thumbnails.roblox.com/v1/assets?assetIds=${want.slice(i, i + 50).join(",")}&size=${size}&format=Png`)
-      .then((r) => (r.ok ? r.json() : { data: [] }))
-      .then((j) => { for (const t of j.data ?? []) if (t.state === "Completed" || t.state === "Blocked") assetCache.set(`${size}:${t.targetId}`, { v: t.state === "Completed" ? t.imageUrl : null, t: Date.now() }); })
-      .catch(() => {}));
+// ---------- WTBlox character "looks" ----------
+// Character.Assets = this site's catalog ids. We resolve them to images the front end layers onto a blocky body.
+type Look = {
+  colors: Record<string, string>;
+  hats: string[]; face: string | null; tshirt: string | null; shirt: string | null; pants: string | null; gear: string | null;
+};
+async function looksFor(rows: any[]) {
+  const worn = new Map<number, number[]>();
+  const all = new Set<number>();
+  for (const r of rows) { const w = ids(r.data?.Character?.Assets).slice(0, 40); worn.set(Number(r.id), w); w.forEach((x) => all.add(x)); }
+  const items = new Map<number, any>();
+  const list = [...all];
+  for (let i = 0; i < list.length; i += 300) {
+    const { data } = await db.from("catalog_items").select("catalog_id, data").in("catalog_id", list.slice(i, i + 300));
+    for (const it of data ?? []) items.set(Number(it.catalog_id), it.data ?? {});
   }
-  await Promise.all(jobs);
-  const out: Record<string, string | null> = {};
-  for (const a of refs) out[String(a)] = cacheGet(assetCache, `${size}:${clean(a)}`)?.v ?? null;
+  const need: string[] = [];
+  for (const it of items.values()) {
+    if (it.TemplateID && ["T-Shirt", "Shirt", "Pants", "Face"].includes(it.Type)) need.push(digits(it.TemplateID));
+    else if (["Hat", "Gear", "Face"].includes(it.Type)) need.push(String(num(it.AssetID)));
+  }
+  const img = await thumbs(need);
+  const out = new Map<number, Look & { items: any[] }>();
+  for (const r of rows) {
+    const bc = r.data?.Character?.BodyColors ?? {};
+    const look: Look & { items: any[] } = {
+      colors: { head: str(bc.HeadColor, 40), torso: str(bc.TorsoColor, 40), leftArm: str(bc.LeftArmColor, 40), rightArm: str(bc.RightArmColor, 40), leftLeg: str(bc.LeftLegColor, 40), rightLeg: str(bc.RightLegColor, 40) },
+      hats: [], face: null, tshirt: null, shirt: null, pants: null, gear: null, items: [],
+    };
+    for (const cid of worn.get(Number(r.id)) ?? []) {
+      const it = items.get(cid); if (!it) continue;
+      const tmpl = it.TemplateID ? img[digits(it.TemplateID)] : null;
+      const icon = img[String(num(it.AssetID))] ?? null;
+      switch (it.Type) {
+        case "Hat": if (icon && look.hats.length < 3) look.hats.push(icon); break;
+        case "Gear": if (icon && !look.gear) look.gear = icon; break;
+        case "Face": if (!look.face) look.face = tmpl ?? null; break;
+        case "T-Shirt": if (tmpl && !look.tshirt) look.tshirt = tmpl; break;
+        case "Shirt": if (tmpl && !look.shirt) look.shirt = tmpl; break;
+        case "Pants": if (tmpl && !look.pants) look.pants = tmpl; break;
+      }
+      look.items.push({ id: cid, name: str(it.Name, 100), type: str(it.Type, 40), assetId: num(it.AssetID) });
+    }
+    out.set(Number(r.id), look);
+  }
   return out;
 }
 
@@ -102,24 +116,18 @@ function parseDate(s: string) {
   return Date.UTC(+m[3], +m[1] - 1, +m[2], h, +m[5]);
 }
 const ts = (x: any) => typeof x === "number" ? (x < 1e12 ? x * 1000 : x) : (Date.parse(x) || parseDate(x) || 0);
-function parsePosts(raw: unknown) {
-  try { return arr(typeof raw === "string" ? JSON.parse(raw) : raw); } catch { return []; }
-}
+const parsePosts = (raw: unknown) => { try { return arr(typeof raw === "string" ? JSON.parse(raw) : raw); } catch { return []; } };
+const okUser = (d: any) => (d?.AccountData?.ModerationStatus ?? "Ok") === "Ok";
 
 function publicUser(id: number, d: any) {
   const a = d?.AccountData ?? {};
   return {
-    id,
-    blurb: str(a.Blurb || a.UserBlurb, 1000),
-    status: str(d?.Status, 200),
-    joinDate: str(a.JoinDate, 40),
-    lastLogin: str(a.LastLogin, 40),
-    friendCount: ids(a.Friends).length,
-    followingCount: ids(a.Following).length,
+    id, blurb: str(a.Blurb || a.UserBlurb, 1000), status: str(d?.Status, 200),
+    joinDate: str(a.JoinDate, 40), lastLogin: str(a.LastLogin, 40),
+    friendCount: ids(a.Friends).length, followingCount: ids(a.Following).length,
     builders: !!(a.BuildersClub && (a.BuildersClub.Active || (a.BuildersClub.Type && a.BuildersClub.Type !== "None"))),
   };
 }
-
 function gameCard(g: any, t: Record<string, string | null>) {
   const d = g.data ?? {};
   return {
@@ -136,19 +144,18 @@ function groupCard(g: any, t: Record<string, string | null>) {
     creatorId: num(d.CreatorUserId), memberCount: num(d.MemberCount) || arr(d.Members).length, emblem: t[String(d.Emblem)] ?? null,
   };
 }
-const okUser = (d: any) => (d?.AccountData?.ModerationStatus ?? "Ok") === "Ok";
 
 async function handle(action: string, q: URLSearchParams) {
   switch (action) {
     case "stats": {
-      const [u, g, gr, t, people] = await Promise.all([
+      const [u, g, gr, t, pl] = await Promise.all([
         db.from("player_accounts").select("id", { count: "exact", head: true }),
         db.from("games").select("game_id", { count: "exact", head: true }),
         db.from("groups").select("id", { count: "exact", head: true }),
         db.from("fourm_threads").select("thread_id", { count: "exact", head: true }),
         db.from("games").select("data->Playing"),
       ]);
-      const playing = (people.data ?? []).reduce((s: number, r: any) => s + num(r.Playing), 0);
+      const playing = (pl.data ?? []).reduce((s: number, r: any) => s + num(r.Playing), 0);
       return { users: u.count ?? 0, games: g.count ?? 0, groups: gr.count ?? 0, threads: t.count ?? 0, playing };
     }
 
@@ -156,17 +163,13 @@ async function handle(action: string, q: URLSearchParams) {
       const { data, error } = await db.from("player_accounts").select("id, data");
       if (error) throw error;
       const ok = (data ?? []).filter((r: any) => Number(r.id) > 0 && okUser(r.data));
-      const list = ok.map((r: any) => Number(r.id));
-      const [n, av] = await Promise.all([names(list), avatars(list)]);
-      const people = ok.map((r: any) => ({ ...publicUser(Number(r.id), r.data), ...n[Number(r.id)], avatar: av[Number(r.id)] }));
+      const [n, looks] = await Promise.all([names(ok.map((r: any) => Number(r.id))), looksFor(ok)]);
+      const people = ok.map((r: any) => {
+        const id = Number(r.id); const { items: _i, ...look } = looks.get(id)!;
+        return { ...publicUser(id, r.data), ...n[id], look };
+      });
       people.sort((a: any, b: any) => parseDate(b.lastLogin) - parseDate(a.lastLogin));
       return { people };
-    }
-
-    case "avatars": {
-      const list = (q.get("ids") ?? "").split(",").map(Number).filter((n) => n > 0).slice(0, 200);
-      const [n, av] = await Promise.all([names(list), avatars(list)]);
-      return { avatars: Object.fromEntries(list.map((id) => [id, { ...n[id], ...av[id] }])) };
     }
 
     case "user": {
@@ -177,43 +180,32 @@ async function handle(action: string, q: URLSearchParams) {
       const a = data.data?.AccountData ?? {};
       const friendIds = ids(a.Friends).slice(0, 200);
       const bestIds = ids(a.BestFriends).slice(0, 8);
-      const wearing = ids(data.data?.Character?.Assets).slice(0, 24);
-      const recentRaw = arr(a.RecentlyPlayed).slice(0, 12);
-      const [n, av, gamesR, groupsR, threadsR] = await Promise.all([
-        names([id, ...friendIds, ...bestIds]),
-        avatars([id, ...friendIds, ...bestIds]),
-        db.from("games").select("game_id, data"),
-        db.from("groups").select("group_id, data"),
+      const [n, looks, gamesR, groupsR, threadsR] = await Promise.all([
+        names([id, ...friendIds, ...bestIds]), looksFor([data]),
+        db.from("games").select("game_id, data"), db.from("groups").select("group_id, data"),
         db.from("fourm_threads").select("thread_id, thread_subject, fourm_group, posts"),
       ]);
+      const look = looks.get(id)!;
       const allGames = gamesR.data ?? [];
       const myGames = allGames.filter((g: any) => num(g.data?.CreatorUserId) === id && str(g.data?.Access) !== "Private");
       const myGroups = (groupsR.data ?? []).filter((g: any) => arr(g.data?.Members).some((m: any) => Number(m?.ID) === id));
-      const recentIds = recentRaw.map((r: any) => Number(r?.GameId ?? r?.PlaceId ?? r?.Id ?? r?.id)).filter((x: number) => x > 0);
+      const recentIds = arr(a.RecentlyPlayed).slice(0, 12).map((r: any) => Number(r?.GameId ?? r?.PlaceId ?? r?.Id ?? r?.id)).filter((x: number) => x > 0);
       const recentGames = recentIds.map((gid: number) => allGames.find((g: any) => Number(g.game_id) === gid)).filter(Boolean);
-      // Character.Assets holds this site's catalog ids -> look them up in catalog_items
-      const { data: items } = wearing.length
-        ? await db.from("catalog_items").select("catalog_id, data").in("catalog_id", wearing)
-        : { data: [] as any[] };
-      const itemMap = new Map((items ?? []).map((it: any) => [Number(it.catalog_id), it.data ?? {}]));
-      const wearAssetIds = wearing.map((w) => num(itemMap.get(w)?.AssetID));
-      const [t, wearT] = await Promise.all([
+      const [t, itemT] = await Promise.all([
         thumbs([...myGames, ...recentGames].map((g: any) => g.data?.IconAssetId).concat(myGroups.map((g: any) => g.data?.Emblem))),
-        thumbs(wearAssetIds.filter((x) => x > 0), "150x150"),
+        thumbs(look.items.map((i) => i.assetId).filter((x) => x > 0), "150x150"),
       ]);
       const posts: any[] = [];
       for (const th of threadsR.data ?? []) for (const p of parsePosts(th.posts))
         if (num(p?.created_by_id) === id || str(p?.created_by).toLowerCase() === (n[id]?.name ?? "").toLowerCase())
           posts.push({ threadId: th.thread_id, subject: str(th.thread_subject, 200), message: str(p?.message, 300), time: p?.created_at ?? null, ts: ts(p?.created_at) || null });
       posts.sort((x, y) => (y.ts ?? 0) - (x.ts ?? 0));
+      const { items, ...lookOnly } = look;
       return {
-        user: { ...publicUser(id, data.data), ...n[id], avatar: av[id] },
-        friends: friendIds.map((f) => ({ id: f, ...n[f], avatar: av[f] })),
-        bestFriends: bestIds.map((f) => ({ id: f, ...n[f], avatar: av[f] })),
-        wearing: wearing.map((w, i) => {
-          const it = itemMap.get(w) ?? {};
-          return { id: w, name: str(it.Name, 100), type: str(it.Type, 40), image: wearT[String(wearAssetIds[i])] ?? null };
-        }).filter((w) => w.name || w.image),
+        user: { ...publicUser(id, data.data), ...n[id], look: lookOnly },
+        friends: friendIds.map((f) => ({ id: f, ...n[f] })),
+        bestFriends: bestIds.map((f) => ({ id: f, ...n[f] })),
+        wearing: items.slice(0, 40).map((i) => ({ id: i.id, name: i.name, type: i.type, image: itemT[String(i.assetId)] ?? null })),
         games: myGames.map((g: any) => gameCard(g, t)),
         recent: recentGames.map((g: any) => gameCard(g, t)),
         groups: myGroups.map((g: any) => groupCard(g, t)),
@@ -235,11 +227,8 @@ async function handle(action: string, q: URLSearchParams) {
       if (!data || str(data.data?.Access) === "Private") return { error: "not found" };
       const d = data.data ?? {};
       const shots = arr(d.Thumbnails).filter((x) => typeof x === "string").slice(0, 10);
-      const [t, shotT, av] = await Promise.all([thumbs([d.IconAssetId]), thumbs(shots, "768x432"), avatars([num(d.CreatorUserId)])]);
-      return {
-        game: { ...gameCard(data, t), screenshots: shots.map((s) => shotT[String(s)]).filter(Boolean), badges: arr(d.Badges).length, servers: arr(d.OnlineServers).length },
-        creatorAvatar: av[num(d.CreatorUserId)],
-      };
+      const [t, shotT] = await Promise.all([thumbs([d.IconAssetId]), thumbs(shots, "768x432")]);
+      return { game: { ...gameCard(data, t), screenshots: shots.map((s) => shotT[String(s)]).filter(Boolean), badges: arr(d.Badges).length, servers: arr(d.OnlineServers).length } };
     }
 
     case "groups": {
@@ -256,14 +245,12 @@ async function handle(action: string, q: URLSearchParams) {
       const d = data.data ?? {};
       const ranks = new Map(arr(d.Ranks).map((r: any) => [Number(r?.ID), str(r?.Name, 60)]));
       const wallPublic = str(d.PublicWallView) !== "Members" && str(d.PublicWallView) !== "Private";
-      const members = arr(d.Members).slice(0, 300).map((m: any) => ({ id: Number(m?.ID), username: str(m?.Username, 40), rank: ranks.get(Number(m?.Rank)) ?? "" }));
-      const wall = wallPublic ? arr(d.GroupWall).slice(-50).reverse().map((w: any) => ({ userId: Number(w?.UserId), username: str(w?.Username, 40), message: str(w?.message, 1000), time: w?.Time ?? null, ts: ts(w?.Time) || null })) : [];
-      const [t, av] = await Promise.all([thumbs([d.Emblem]), avatars([...members.map((m) => m.id), ...wall.map((w) => w.userId)])]);
-      const shout = arr(d.GroupShout).slice(-1).map((s: any) => ({ message: str(s?.message, 500), username: str(s?.Username, 40), time: s?.Time ?? null, ts: ts(s?.Time) || null }))[0] ?? null;
+      const t = await thumbs([d.Emblem]);
       return {
-        group: groupCard(data, t), shout,
-        members: members.map((m) => ({ ...m, avatar: av[m.id] })),
-        wall: wall.map((w) => ({ ...w, avatar: av[w.userId] })),
+        group: groupCard(data, t),
+        shout: arr(d.GroupShout).slice(-1).map((s: any) => ({ message: str(s?.message, 500), username: str(s?.Username, 40), time: s?.Time ?? null, ts: ts(s?.Time) || null }))[0] ?? null,
+        members: arr(d.Members).slice(0, 300).map((m: any) => ({ id: Number(m?.ID), username: str(m?.Username, 40), rank: ranks.get(Number(m?.Rank)) ?? "" })),
+        wall: wallPublic ? arr(d.GroupWall).slice(-50).reverse().map((w: any) => ({ userId: Number(w?.UserId), username: str(w?.Username, 40), message: str(w?.message, 1000), time: w?.Time ?? null, ts: ts(w?.Time) || null })) : [],
         wallHidden: !wallPublic,
       };
     }
@@ -290,11 +277,9 @@ async function handle(action: string, q: URLSearchParams) {
       const { data } = await db.from("fourm_threads")
         .select("thread_id, fourm_group, status, thread_subject, created_by, created_at, views, posts").eq("thread_id", id).maybeSingle();
       if (!data) return { error: "not found" };
-      const posts = parsePosts(data.posts).slice(0, 500).map((p: any) => ({ author: str(p?.created_by, 40), authorId: num(p?.created_by_id), message: str(p?.message, 8000), createdAt: p?.created_at ?? null, ts: ts(p?.created_at) || null }));
-      const av = await avatars(posts.map((p) => p.authorId));
       return {
         thread: { id: data.thread_id, category: str(data.fourm_group, 80), status: str(data.status, 20), subject: str(data.thread_subject, 200), author: str(data.created_by, 40), createdAt: str(data.created_at, 60), views: num(data.views) },
-        posts: posts.map((p) => ({ ...p, avatar: av[p.authorId] })),
+        posts: parsePosts(data.posts).slice(0, 500).map((p: any) => ({ author: str(p?.created_by, 40), authorId: num(p?.created_by_id), message: str(p?.message, 8000), createdAt: p?.created_at ?? null, ts: ts(p?.created_at) || null })),
       };
     }
 
@@ -316,13 +301,10 @@ async function handle(action: string, q: URLSearchParams) {
         db.from("groups").select("group_id, data"),
       ]);
       const items: any[] = [];
-      for (const t of th ?? []) {
-        const posts = parsePosts(t.posts);
-        posts.forEach((p: any, i: number) => items.push({
-          kind: i === 0 ? "thread" : "reply", user: str(p?.created_by, 40), userId: num(p?.created_by_id), text: str(p?.message, 500),
-          where: str(t.thread_subject, 200), category: str(t.fourm_group, 80), threadId: t.thread_id, time: p?.created_at ?? null,
-        }));
-      }
+      for (const t of th ?? []) parsePosts(t.posts).forEach((p: any, i: number) => items.push({
+        kind: i === 0 ? "thread" : "reply", user: str(p?.created_by, 40), userId: num(p?.created_by_id), text: str(p?.message, 500),
+        where: str(t.thread_subject, 200), category: str(t.fourm_group, 80), threadId: t.thread_id, time: p?.created_at ?? null,
+      }));
       for (const g of gr ?? []) {
         const d = g.data ?? {};
         for (const s of arr(d.GroupShout)) items.push({ kind: "shout", user: str(s?.Username, 40), text: str(s?.message, 500), where: str(d.Name, 100), groupId: g.group_id, time: s?.Time ?? null });
@@ -330,9 +312,7 @@ async function handle(action: string, q: URLSearchParams) {
           for (const w of arr(d.GroupWall)) items.push({ kind: "wall", user: str(w?.Username, 40), userId: Number(w?.UserId), text: str(w?.message, 500), where: str(d.Name, 100), groupId: g.group_id, time: w?.Time ?? null });
       }
       items.sort((a, b) => ts(b.time) - ts(a.time));
-      const top = items.slice(0, 80);
-      const av = await avatars(top.map((i) => i.userId).filter((x) => x > 0));
-      return { feed: top.map((i) => ({ ...i, ts: ts(i.time) || null, avatar: i.userId > 0 ? av[i.userId] : null })) };
+      return { feed: items.slice(0, 80).map((i) => ({ ...i, ts: ts(i.time) || null })) };
     }
 
     default:

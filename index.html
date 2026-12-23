@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WTBlox Social</title>
+  <meta name="description" content="WTBlox Social: see what the WTBlox community is up to.">
+  <link rel="icon" href="assets/wtblox-logo.webp">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="#/" aria-label="WTBlox Social home">
+        <img src="assets/wtblox-logo.webp" alt="WTBlox" class="brand-logo">
+        <span class="brand-social">Social</span>
+      </a>
+
+      <button class="nav-toggle" aria-label="Menu" aria-expanded="false">&#9776;</button>
+
+      <nav class="mainnav" aria-label="Main">
+        <a href="#/" data-nav="home">Home</a>
+        <a href="#/people" data-nav="people">People</a>
+        <a href="#/games" data-nav="games">Games</a>
+        <a href="#/groups" data-nav="groups">Groups</a>
+        <a href="#/forum" data-nav="forum">Forum</a>
+        <div class="dropdown">
+          <button class="dropdown-btn" aria-haspopup="true" aria-expanded="false">More &#9662;</button>
+          <div class="dropdown-menu" role="menu">
+            <a href="#/news" role="menuitem">News</a>
+            <a href="#/about" role="menuitem">About WTBlox Social</a>
+          </div>
+        </div>
+      </nav>
+
+      <div class="topbar-right">
+        <form class="search" role="search" onsubmit="return false">
+          <input type="search" id="globalSearch" placeholder="Find people..." aria-label="Find people">
+        </form>
+        <div class="stat-pills" id="statPills"></div>
+      </div>
+    </div>
+  </header>
+
+  <div class="band" aria-hidden="true"></div>
+
+  <main id="app" class="page" tabindex="-1">
+    <div class="loading">Loading…</div>
+  </main>
+
+  <footer class="footer">
+    <div class="footer-inner">
+      <span>WTBlox Social: a fan-made community hub for WTBlox players.</span>
+      <span class="footer-note">Read-only preview. Accounts, posting and calls are coming soon.</span>
+    </div>
+  </footer>
+
+  <script src="js/app.js"></script>
+</body>
+</html>
